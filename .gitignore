@@ -25,3 +25,8 @@ __pycache__/
 *.tmp
 *_BACKUP.docx
 test_*.docx
+
+# Include lightweight (<10 MB) Pi/Jetson deployment models for cloning on boards
+# (svm_classifier.pkl is 131.77 MB > GitHub 100 MB limit, so it stays ignored)
+!raspberry_pi_jetson_nano_dec/models/*.pt
+!raspberry_pi_jetson_nano_dec/models/rf_classifier.pkl
