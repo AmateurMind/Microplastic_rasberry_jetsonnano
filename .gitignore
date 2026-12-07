@@ -20,3 +20,8 @@ __pycache__/
 # Keep git light - ignore YOLO batch debug visuals
 **/train_batch*.jpg
 **/val_batch*.jpg
+
+# Word backup/test/temp files
+*.tmp
+*_BACKUP.docx
+test_*.docx
