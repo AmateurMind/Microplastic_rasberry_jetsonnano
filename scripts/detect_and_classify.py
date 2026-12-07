@@ -57,15 +57,8 @@ DEFAULT_YOLO = str(ROOT / "yolo11n.pt")
 
 IMG_SIZE = (128, 128)
 
-# Colors per class (BGR) for display
-CLASS_COLORS = {
-    "fiber":    (255, 100, 0),
-    "film":     (0, 200, 255),
-    "fragment": (0, 255, 100),
-    "pallet":   (200, 0, 255),
-    "foam":     (0, 165, 255),
-    "unknown":  (150, 150, 150),
-}
+# Use one consistent blue (BGR) for all particle outlines and labels.
+BOX_COLOR = (255, 0, 0)
 # ─────────────────────────────────────────────────────────────────────────────
 
 
@@ -128,7 +121,7 @@ def classify_crop(crop_bgr, clf, classes):
 def draw_result(frame, box, label, confidence):
     """Draw bounding box + label on frame."""
     x1, y1, x2, y2 = map(int, box)
-    color = CLASS_COLORS.get(label, CLASS_COLORS["unknown"])
+    color = BOX_COLOR
 
     # Box
     cv2.rectangle(frame, (x1, y1), (x2, y2), color, 2)
@@ -136,22 +129,29 @@ def draw_result(frame, box, label, confidence):
     # Label background + text
     text = f"{label} {confidence:.0%}"
     (tw, th), _ = cv2.getTextSize(text, cv2.FONT_HERSHEY_SIMPLEX, 0.55, 1)
-    cv2.rectangle(frame, (x1, y1 - th - 6), (x1 + tw + 4, y1), color, -1)
-    cv2.putText(frame, text, (x1 + 2, y1 - 3),
+    tag_top = y1 - th - 6 if y1 >= th + 6 else y1
+    tag_left = x1 if y1 >= th + 6 else max(x1, x2 - tw - 4)
+    tag_bottom = min(frame.shape[0] - 1, tag_top + th + 6)
+    cv2.rectangle(frame, (tag_left, tag_top), (min(frame.shape[1] - 1, tag_left + tw + 4), tag_bottom), color, -1)
+    cv2.putText(frame, text, (tag_left + 2, min(frame.shape[0] - 1, tag_top + th + 2)),
                 cv2.FONT_HERSHEY_SIMPLEX, 0.55, (255, 255, 255), 1, cv2.LINE_AA)
     return frame
 
 
-def process_frame(frame, yolo_model, clf, classes, conf_threshold=0.3):
+def process_frame(frame, yolo_model, clf, classes, conf_threshold=0.3,
+                  use_detector_classes=False):
     """Run Stage 1 (YOLO) then Stage 2 (Classifier) on a single frame."""
-    results = yolo_model.predict(frame, conf=conf_threshold, verbose=False)
+    # Keep an untouched image for classification crops. Drawing an earlier
+    # detection must not change the pixels used to classify a later one.
+    source_frame = frame.copy()
+    results = yolo_model.predict(source_frame, conf=conf_threshold, verbose=False)
     detections = results[0].boxes
 
     particle_count = 0
     type_counts = {}
 
     if detections is not None and len(detections):
-        for box in detections.xyxy:
+        for index, box in enumerate(detections.xyxy):
             x1, y1, x2, y2 = map(int, box)
 
             # Clamp to frame bounds
@@ -159,8 +159,13 @@ def process_frame(frame, yolo_model, clf, classes, conf_threshold=0.3):
             x2, y2 = min(frame.shape[1], x2), min(frame.shape[0], y2)
 
             # ── Stage 2: Classify the crop ──
-            crop = frame[y1:y2, x1:x2]
-            label, confidence = classify_crop(crop, clf, classes)
+            if use_detector_classes:
+                class_id = int(detections.cls[index].item())
+                label = classes[class_id]
+                confidence = float(detections.conf[index].item())
+            else:
+                crop = source_frame[y1:y2, x1:x2]
+                label, confidence = classify_crop(crop, clf, classes)
 
             # Draw on frame
             draw_result(frame, (x1, y1, x2, y2), label, confidence)
@@ -173,7 +178,7 @@ def process_frame(frame, yolo_model, clf, classes, conf_threshold=0.3):
                 cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 255, 0), 2)
     y_offset = 55
     for cls_name, cnt in type_counts.items():
-        color = CLASS_COLORS.get(cls_name, (255, 255, 255))
+        color = BOX_COLOR
         cv2.putText(frame, f"  {cls_name}: {cnt}", (10, y_offset),
                     cv2.FONT_HERSHEY_SIMPLEX, 0.55, color, 1)
         y_offset += 22
@@ -181,7 +186,8 @@ def process_frame(frame, yolo_model, clf, classes, conf_threshold=0.3):
     return frame, particle_count, type_counts
 
 
-def run_on_images(source_path, yolo_model, clf, classes, conf_threshold, save_dir):
+def run_on_images(source_path, yolo_model, clf, classes, conf_threshold, save_dir,
+                  use_detector_classes=False):
     """Process a single image or a folder of images."""
     source = Path(source_path)
     img_paths = []
@@ -200,14 +206,17 @@ def run_on_images(source_path, yolo_model, clf, classes, conf_threshold, save_di
             print(f"[WARN] Cannot read {img_path}, skipping.")
             continue
 
-        frame, count, types = process_frame(frame, yolo_model, clf, classes, conf_threshold)
+        frame, count, types = process_frame(
+            frame, yolo_model, clf, classes, conf_threshold, use_detector_classes
+        )
 
         out_path = save_dir / img_path.name
         cv2.imwrite(str(out_path), frame)
         print(f"{img_path.name}: {count} particle(s) → {types}  → saved to {out_path}")
 
 
-def run_realtime(source, yolo_model, clf, classes, conf_threshold):
+def run_realtime(source, yolo_model, clf, classes, conf_threshold,
+                 use_detector_classes=False):
     """Process webcam or video stream in real-time."""
     # source = 0 for webcam, or a video file path
     try:
@@ -225,7 +234,9 @@ def run_realtime(source, yolo_model, clf, classes, conf_threshold):
         if not ret:
             break
 
-        frame, count, types = process_frame(frame, yolo_model, clf, classes, conf_threshold)
+        frame, count, types = process_frame(
+            frame, yolo_model, clf, classes, conf_threshold, use_detector_classes
+        )
 
         cv2.imshow("Microplastic Detector", frame)
         if cv2.waitKey(1) & 0xFF == ord('q'):
@@ -242,8 +253,9 @@ def main():
                         help="Image file, image folder, video file, or webcam index (e.g. 0)")
     parser.add_argument("--yolo_model", type=str, default=DEFAULT_YOLO,
                         help="Path to YOLO .pt weights (default: yolo11n.pt pretrained)")
-    parser.add_argument("--classifier", type=str, default="svm", choices=["svm", "rf"],
-                        help="Which Stage 2 classifier to use: svm (default) or rf")
+    parser.add_argument("--classifier", type=str, default="svm",
+                        choices=["svm", "rf", "detector"],
+                        help="Use SVM/RF Stage 2, or detector for its own class labels")
     parser.add_argument("--conf",       type=float, default=0.3,
                         help="YOLO detection confidence threshold (default: 0.3)")
     parser.add_argument("--save_dir",   type=str, default="runs/detect_classify",
@@ -254,8 +266,15 @@ def main():
     print(f"Loading YOLO from: {args.yolo_model}")
     yolo = YOLO(args.yolo_model)
 
-    print(f"Loading {args.classifier.upper()} classifier...")
-    clf, classes = load_classifier(args.classifier)
+    use_detector_classes = args.classifier == "detector"
+    if use_detector_classes:
+        clf = None
+        detector_names = yolo.names
+        classes = [detector_names[i] for i in range(len(detector_names))]
+        print(f"Detector classes: {classes}")
+    else:
+        print(f"Loading {args.classifier.upper()} classifier...")
+        clf, classes = load_classifier(args.classifier)
 
     save_dir = ROOT / args.save_dir
 
@@ -267,9 +286,10 @@ def main():
     )
 
     if is_webcam_or_video:
-        run_realtime(source, yolo, clf, classes, args.conf)
+        run_realtime(source, yolo, clf, classes, args.conf, use_detector_classes)
     else:
-        run_on_images(source, yolo, clf, classes, args.conf, save_dir)
+        run_on_images(source, yolo, clf, classes, args.conf, save_dir,
+                      use_detector_classes)
 
 
 if __name__ == "__main__":

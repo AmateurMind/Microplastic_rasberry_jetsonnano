@@ -1,6 +1,6 @@
-train: ../train/images
-val: ../valid/images
-test: ../test/images
+path: C:/Users/suhai/Downloads/Custom_Microplastic_Dataset/Custom_Microplastic_Dataset/kueranan
+train: train/images
+val: valid/images
 
 nc: 4
 names: ['fiber', 'film', 'fragment', 'pallet']

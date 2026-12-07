@@ -10,8 +10,12 @@ Inhouse_Internship Syllabus.pdf
 # Newly added
 classification_dataset/
 synthetic/
+syntheric/
+merged_three_dataset/
 *.pkl
 __pycache__/
+~$*.docx
+~*.tmp
 
 # Keep git light - ignore YOLO batch debug visuals
 **/train_batch*.jpg

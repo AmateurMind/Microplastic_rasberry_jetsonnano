@@ -22,9 +22,11 @@ import numpy as np
 from sklearn.svm import SVC
 from sklearn.ensemble import RandomForestClassifier
 from sklearn.metrics import classification_report, accuracy_score, confusion_matrix
+from sklearn.metrics import ConfusionMatrixDisplay
 from skimage.feature import hog
 import joblib
 from pathlib import Path
+import matplotlib.pyplot as plt
 
 # ── Config ──────────────────────────────────────────────────────────────────
 DATA_DIR = Path(__file__).parent.parent / "classification_dataset"
@@ -77,6 +79,24 @@ def load_split(split):
     return np.array(X), np.array(y)
 
 
+def save_confusion_plots(y_true, y_pred, tag):
+    """Save four-class raw and normalized validation confusion matrices."""
+    labels = list(range(len(SPECIFIC_CLASSES)))
+    for normalize in (None, "true"):
+        matrix = confusion_matrix(y_true, y_pred, labels=labels, normalize=normalize)
+        display = ConfusionMatrixDisplay(matrix, display_labels=SPECIFIC_CLASSES)
+        fig, ax = plt.subplots(figsize=(8, 7))
+        display.plot(ax=ax, cmap="Blues", values_format=".2f" if normalize else "d",
+                     colorbar=False)
+        ax.set_title(f"{tag.upper()} 4-Class Validation Confusion Matrix")
+        fig.tight_layout()
+        suffix = "normalized" if normalize else "counts"
+        path = MODELS_DIR / f"confusion_matrix_4class_{tag}_{suffix}.png"
+        fig.savefig(path, dpi=180)
+        plt.close(fig)
+        print(f"Saved confusion matrix: {path}")
+
+
 def main():
     MODELS_DIR.mkdir(exist_ok=True)
 
@@ -103,6 +123,7 @@ def main():
     svm_acc = accuracy_score(y_val, svm_preds)
     print(f"SVM Val Accuracy: {svm_acc:.4f}")
     print(classification_report(y_val, svm_preds, target_names=SPECIFIC_CLASSES))
+    save_confusion_plots(y_val, svm_preds, "svm")
 
     svm_path = MODELS_DIR / "svm_classifier.pkl"
     joblib.dump(svm, svm_path)
@@ -118,6 +139,7 @@ def main():
     rf_acc = accuracy_score(y_val, rf_preds)
     print(f"Random Forest Val Accuracy: {rf_acc:.4f}")
     print(classification_report(y_val, rf_preds, target_names=SPECIFIC_CLASSES))
+    save_confusion_plots(y_val, rf_preds, "rf")
 
     rf_path = MODELS_DIR / "rf_classifier.pkl"
     joblib.dump(rf, rf_path)
@@ -131,8 +153,11 @@ def main():
     print("\n[DONE] Best model to use for Stage 2:")
     if svm_acc >= rf_acc:
         print(f"  -> SVM  (val acc: {svm_acc:.4f}) -> models/svm_classifier.pkl")
+        best_preds = svm_preds
     else:
         print(f"  -> Random Forest (val acc: {rf_acc:.4f}) -> models/rf_classifier.pkl")
+        best_preds = rf_preds
+    save_confusion_plots(y_val, best_preds, "4class")
 
 
 if __name__ == "__main__":

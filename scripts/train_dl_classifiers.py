@@ -7,37 +7,64 @@ from torch.utils.data import DataLoader
 import argparse
 import time
 
+SPECIFIC_CLASSES = ["fiber", "film", "fragment", "pallet"]
+
+
+class FourClassImageFolder(datasets.ImageFolder):
+    """ImageFolder restricted to the 4 specific morphology classes."""
+
+    def find_classes(self, directory):
+        classes = [
+            c for c in SPECIFIC_CLASSES
+            if os.path.isdir(os.path.join(directory, c))
+        ]
+        if not classes:
+            raise FileNotFoundError(f"No morphology class folders found in {directory}")
+        class_to_idx = {cls_name: i for i, cls_name in enumerate(classes)}
+        return classes, class_to_idx
+
+
 def train_model(model_name, data_dir, num_epochs=20, batch_size=32):
     device = torch.device("cuda:0" if torch.cuda.is_available() else "cpu")
     print(f"Using device: {device}")
     
-    # Data Augmentation and Normalization
+    # Data Augmentation and Normalization (color/rotation invariant for real-camera crops)
     data_transforms = {
         'train': transforms.Compose([
-            transforms.RandomResizedCrop(224),
+            transforms.Resize((224, 224)),
             transforms.RandomHorizontalFlip(),
+            transforms.RandomVerticalFlip(),
+            transforms.RandomRotation(180),
+            transforms.ColorJitter(brightness=0.3, contrast=0.3, saturation=0.3, hue=0.05),
             transforms.ToTensor(),
             transforms.Normalize([0.485, 0.456, 0.406], [0.229, 0.224, 0.225])
         ]),
         'val': transforms.Compose([
-            transforms.Resize(256),
-            transforms.CenterCrop(224),
+            transforms.Resize((224, 224)),
             transforms.ToTensor(),
             transforms.Normalize([0.485, 0.456, 0.406], [0.229, 0.224, 0.225])
         ]),
     }
     
-    # Load Data
-    image_datasets = {x: datasets.ImageFolder(os.path.join(data_dir, x), data_transforms[x]) 
+    # Load Data (excluding generic 'microplastic' noise folder)
+    image_datasets = {x: FourClassImageFolder(os.path.join(data_dir, x), data_transforms[x]) 
                       for x in ['train', 'val']}
     
-    dataloaders = {x: DataLoader(image_datasets[x], batch_size=batch_size, shuffle=True, num_workers=4)
-                   for x in ['train', 'val']}
+    dataloaders = {
+        x: DataLoader(
+            image_datasets[x],
+            batch_size=batch_size,
+            shuffle=(x == 'train'),
+            num_workers=0,
+            pin_memory=torch.cuda.is_available(),
+        )
+        for x in ['train', 'val']
+    }
     
     dataset_sizes = {x: len(image_datasets[x]) for x in ['train', 'val']}
     class_names = image_datasets['train'].classes
     num_classes = len(class_names)
-    print(f"Classes: {class_names}")
+    print(f"Classes: {class_names} | Sizes: {dataset_sizes}")
     
     # Initialize Model
     if model_name == 'mobilenetv2':
@@ -56,10 +83,12 @@ def train_model(model_name, data_dir, num_epochs=20, batch_size=32):
         
     model = model.to(device)
     criterion = nn.CrossEntropyLoss()
-    optimizer = optim.Adam(model.parameters(), lr=0.001)
+    optimizer = optim.AdamW(model.parameters(), lr=3e-4, weight_decay=1e-4)
+    scheduler = optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=num_epochs)
     
     # Training Loop
     best_acc = 0.0
+    save_path = f'../models/{model_name}_best.pth'
     
     start_time = time.time()
     for epoch in range(num_epochs):
@@ -93,6 +122,9 @@ def train_model(model_name, data_dir, num_epochs=20, batch_size=32):
                 running_loss += loss.item() * inputs.size(0)
                 running_corrects += torch.sum(preds == labels.data)
                 
+            if phase == 'train':
+                scheduler.step()
+
             epoch_loss = running_loss / dataset_sizes[phase]
             epoch_acc = running_corrects.double() / dataset_sizes[phase]
             
@@ -100,11 +132,25 @@ def train_model(model_name, data_dir, num_epochs=20, batch_size=32):
             
             if phase == 'val' and epoch_acc > best_acc:
                 best_acc = epoch_acc
-                torch.save(model.state_dict(), f'../models/{model_name}_best.pth')
+                torch.save(model.state_dict(), save_path)
                 
     time_elapsed = time.time() - start_time
     print(f'Training complete in {time_elapsed // 60:.0f}m {time_elapsed % 60:.0f}s')
-    print(f'Best val Acc: {best_acc:4f}')
+    print(f'Best val Acc: {best_acc:.4f} (saved to {save_path})')
+
+    # Final evaluation on best checkpoint
+    from sklearn.metrics import classification_report
+    model.load_state_dict(torch.load(save_path, map_location=device, weights_only=True))
+    model.eval()
+    all_preds, all_labels = [], []
+    with torch.no_grad():
+        for inputs, labels in dataloaders['val']:
+            outputs = model(inputs.to(device))
+            _, preds = torch.max(outputs, 1)
+            all_preds.extend(preds.cpu().tolist())
+            all_labels.extend(labels.tolist())
+    print('\nBest Checkpoint Validation Report:')
+    print(classification_report(all_labels, all_preds, target_names=class_names, digits=4))
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description='Train Deep Learning Classifiers')
